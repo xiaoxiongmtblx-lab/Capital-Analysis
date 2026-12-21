@@ -27,7 +27,7 @@ INSTITUTION_PATTERNS = [
     ("取现", r"ATM|取现"),
     ("消费", r"美团|京东|拼多多|滴滴|超市|加油站|便利店|餐厅|电影"),
     ("理财借贷", r"证券|基金|理财|消费金融|贷款|信用卡|分期|还款"),
-    ("公共", r"税务|社保|医保|公积金|金库"),
+    ("公共", r"税务|社保|医保|公积金|金库|电网|电力|燃气|水务|移动|联通|电信"),
     ("对公", r"公司|集团|商行|工作室|厂$|店$"),
 ]
 
@@ -133,9 +133,9 @@ def fifo_allocate(df: pd.DataFrame, window_min: int = 60) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=["in_row", "out_row", "in_cp", "out_cp", "amount", "dwell_min", "within_window"])
 
 
-def dwell_times(df: pd.DataFrame) -> pd.DataFrame:
-    """03-02 §2.3/2.4：对每笔流入，从其入账时刻起向后累加流出，直到累计流出 ≥ 该笔流入金额，
-    这段时间就是"覆盖时长"。不受 FIFO 队头残留影响，用于快进快出率与停留时长。
+def dwell_times(df: pd.DataFrame, keep_tol: float = 0.05) -> pd.DataFrame:
+    """03-02 §2.3/2.4：对每笔流入，从其入账时刻起向后累加流出，直到累计流出 ≥ 该笔流入金额 × (1 - keep_tol)，
+    这段时间就是"覆盖时长"（允许卡主截留 ≤5% 的零头）。不受 FIFO 队头残留影响，用于快进快出率与停留时长。
     返回列：src_row, cp_name, amount, dwell_min, covered"""
     inn = df[df.direction == "in"].reset_index()
     outs = df[df.direction == "out"]
@@ -147,7 +147,7 @@ def dwell_times(df: pd.DataFrame) -> pd.DataFrame:
     i_t = inn.tx_time.values.astype("datetime64[ns]").astype("int64")
     before = np.searchsorted(o_t, i_t, side="left")           # 入账前的流出笔数
     c_before = np.where(before > 0, o_c[np.maximum(before - 1, 0)], 0.0)
-    target = c_before + inn.amount.values
+    target = c_before + inn.amount.values * (1 - keep_tol)
     k = np.searchsorted(o_c, target, side="left")             # 累计流出首次达到目标的位置
     k = np.minimum(k, len(o_c) - 1)
     covered = o_c[k] >= target - 1e-9
@@ -211,7 +211,11 @@ def account_metrics(df: pd.DataFrame, window_min: int = 60) -> dict:
         labels.append("归集户")
     if m["取现占流出比"] > 0.5:
         labels.append("取现卡")
-    if m["机构对手占比(流出)"] > 0.5 and fr < 0.2:
+    corp_share = _share(out[out.cp_type == "对公"].amount.sum(), OUT)
+    person_in_share = _share(inn[inn.cp_type == "自然人"].amount.sum(), IN)
+    if corp_share > 0.5 and person_in_share > 0.5 and m["对手数"] >= 10:
+        labels.append("对公结算型(自然人进、对公出)")
+    elif m["机构对手占比(流出)"] > 0.5 and fr < 0.2:
         labels.append("消费卡")
     if np.isfinite(pr) and 0.3 <= pr <= 0.9 and m["Top1流出占比"] > 0.5 and m["对手数"] >= 10:
         labels.append("集中上交型(疑似传销中层/跑分代理)")
@@ -244,7 +248,7 @@ def counterparty_table(df: pd.DataFrame, m: dict) -> pd.DataFrame:
     rep = inn.groupby(["cp_name", "amount"]).size()
     rep = rep[rep >= 3].groupby("cp_name").size().rename("重复金额种数(流入)")
     t = t.join(rep)
-    t["对手类型"] = [tag_institution(n, "") for n in t.index]
+    t["对手类型"] = ["本人他卡" if n == df.acct_owner.iloc[0] else tag_institution(n, "") for n in t.index]
     kw = inn.assign(k=inn.kw).groupby("cp_name").k.apply(lambda s: "|".join(sorted({x for x in s if x})))
     t["关键词"] = kw
     # 05-02 第 4 节打分（经验权重）
@@ -259,6 +263,7 @@ def counterparty_table(df: pd.DataFrame, m: dict) -> pd.DataFrame:
     down[(t["流入占比"] > 0) & (~t["互惠"]) & (t["笔数流入"] <= 2)] += 0  # 源头特征，不计分
     mate[t["互惠"] & (t["笔数流入"] >= 3) & (t["笔数流出"] >= 3)] += 1
     t["上级证据分"], t["下级证据分"], t["同伙证据分"] = up, down, mate
+    t.loc[t["对手类型"] != "自然人", ["上级证据分", "下级证据分", "同伙证据分"]] = 0.0
     t["来源次数≤2且单向"] = (t["笔数流出"] == 0) & (t["笔数流入"] <= 2)
     return t.sort_values(["上级证据分", "净额(流出-流入)"], ascending=False)
 
@@ -274,24 +279,32 @@ def commission_ratio(df: pd.DataFrame, cp: str) -> pd.Series:
     return r[keep.reindex(r.index).fillna(False)]
 
 
-def build_graph(df: pd.DataFrame, drop_institution: bool = True) -> "nx.DiGraph":
-    """03-03：以付款方流水建边（天然去重，同一笔转账只在付款方记一次）。"""
+def directed_edges(df: pd.DataFrame) -> pd.DataFrame:
+    """自然人对手之间的有向边 (u 付款方, v 收款方, tx_time, amount, src_row)。
+    优先用付款方的 out 行；付款方流水不在数据里时（如未调证的被害人），用收款方的 in 行补边。"""
+    owners = set(df.acct_owner)
+    o = df[(df.direction == "out") & (df.cp_type == "自然人")]
+    o = o[o.acct_owner != o.cp_name]
+    i = df[(df.direction == "in") & (df.cp_type == "自然人") & ~df.cp_name.isin(owners)]
+    i = i[i.acct_owner != i.cp_name]
+    return pd.concat([
+        pd.DataFrame({"u": o.acct_owner, "v": o.cp_name, "tx_time": o.tx_time, "amount": o.amount, "src_row": o.src_row}),
+        pd.DataFrame({"u": i.cp_name, "v": i.acct_owner, "tx_time": i.tx_time, "amount": i.amount, "src_row": i.src_row}),
+    ]).reset_index(drop=True)
+
+
+def build_graph(df: pd.DataFrame) -> "nx.DiGraph":
+    """03-03：以流水建边，同一笔转账只在付款方记一次（见 directed_edges）。"""
     import networkx as nx
     G = nx.DiGraph()
-    e = df[df.direction == "out"]
-    if drop_institution:
-        e = e[e.cp_type == "自然人"]
-    for r in e.itertuples():
-        if r.acct_owner == r.cp_name:
-            continue  # 自环
-        if G.has_edge(r.acct_owner, r.cp_name):
-            d = G[r.acct_owner][r.cp_name]
+    for r in directed_edges(df).sort_values("tx_time").itertuples():
+        if G.has_edge(r.u, r.v):
+            d = G[r.u][r.v]
             d["amt"] += r.amount
             d["n"] += 1
-            d["first"] = min(d["first"], r.tx_time)
-            d["last"] = max(d["last"], r.tx_time)
+            d["first"], d["last"] = min(d["first"], r.tx_time), max(d["last"], r.tx_time)
         else:
-            G.add_edge(r.acct_owner, r.cp_name, amt=r.amount, n=1, first=r.tx_time, last=r.tx_time)
+            G.add_edge(r.u, r.v, amt=r.amount, n=1, first=r.tx_time, last=r.tx_time)
     return G
 
 
@@ -311,10 +324,14 @@ def node_table(G: "nx.DiGraph", df: pd.DataFrame) -> pd.DataFrame:
         # 只付不收，或收到的都来自自己付出去的对象且回流量很小（<20%），视为源头
         if succs and (not preds or (preds <= succs and amt_in_n < 0.2 * amt_out_n)):
             level[n], arrival[n] = 0, pd.Timestamp.min
-    for r in df[(df.direction == "out") & (df.cp_type == "自然人")].sort_values("tx_time").itertuples():
-        u, v = r.acct_owner, r.cp_name
+    edges = directed_edges(df).sort_values(["tx_time", "src_row"])
+    inflow = edges.groupby("v").amount.sum()
+    for r in edges.itertuples():
+        u, v = r.u, r.v
         if u == v or u not in level or r.tx_time < arrival[u]:
             continue
+        if G.has_edge(u, v) and G[u][v]["amt"] < 0.05 * inflow.get(v, 0):
+            continue  # 两个节点之间的往来合计仍很小（如生活费），不决定层级
         if G.has_edge(v, u) and G[v][u]["amt"] > 0.2 * G[u][v]["amt"]:
             continue  # 回流边（如返利、佣金）不参与层级传播
         if v not in level:
@@ -330,16 +347,21 @@ def node_table(G: "nx.DiGraph", df: pd.DataFrame) -> pd.DataFrame:
         crypto = own[(own.direction == "out") & (own.cp_type == "虚拟币")].amount.sum()
         out_all = own[own.direction == "out"].amount.sum()
         exit_share = (cash + crypto) / out_all if out_all > 0 else 0.0
+        # 有效出度：只看拿到 ≥5% 流出的下游（房租、话费等小额生活支出不算）
+        eff_outd = sum(1 for _, _, d in G.out_edges(n, data=True) if amt_out and d["amt"] >= 0.05 * amt_out)
+        # 流入中来自源头节点的占比（一级卡的特征：钱直接来自大量付款方）
+        from_src = sum(d["amt"] for p, _, d in G.in_edges(n, data=True) if level.get(p) == 0) / amt_in if amt_in else 0.0
         if n in level and level[n] == 0:
             role = "源头/付款方"
         elif exit_share > 0.5:
             role = "出口(取现/虚拟币)"
         elif ind >= 2 and ratio < 0.5:
             role = "归集户"
-        elif ind >= 5 and outd <= 3:
-            role = "收集端"
-        elif 0.8 <= ratio <= 1.2 and ind <= 5:
+        elif 0.8 <= ratio <= 1.2 and eff_outd <= 3 and from_src < 0.5:
             role = "过账层"
+        elif ind >= 5 and eff_outd <= 3 and from_src >= 0.5:
+            # 钱直接来自大量付款方：一级卡/收集端；若还向其中多人反向付款，则是传销式的中层
+            role = "中层/代理(向下返利)" if sum(1 for p in G.predecessors(n) if G.has_edge(n, p)) >= 5 else "收集端"
         elif ind >= 5 and outd >= 5:
             role = "中层/代理(多进多出)"
         else:

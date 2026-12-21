@@ -38,13 +38,17 @@ def main():
         owner = owners[0]
     else:
         owner = tx.acct_owner.value_counts().idxmax()
-    df = tx[tx.acct_owner == owner].sort_values(["tx_time", "src_row"]).reset_index(drop=True)
-
-    rep = ff.check_balance(df)
-    print(f"账户：{owner}（{df.acct_no.iloc[0]}），{len(df)} 行，时间精度：{df.tx_time.dt.second.nunique() > 1 and '秒' or '日/分'}")
+    all_cards = tx[tx.acct_owner == owner]
+    cards = all_cards.acct_no.unique()
+    print(f"户名：{owner}，{len(cards)} 张卡（尾号 {', '.join(c[-4:] for c in cards)}），共 {len(all_cards)} 行")
+    rep = ff.check_balance(all_cards)
+    print(f"时间精度：{all_cards.tx_time.dt.second.nunique() > 1 and '秒' or '日/分'}")
     print(f"余额校验：{'通过' if rep['passed'] else '未通过'}  通过 {rep['ok']} 行，失败 {rep['bad']} 行，跳过 {rep['skipped']} 行；首个失败行 {rep['first_fail'] or '无'}")
     if not rep["passed"]:
         raise SystemExit("余额校验未通过，请先回到 03-01 第 3 节排查，再继续分析。")
+    own = all_cards[all_cards.cp_name != owner]  # 剔除本人各卡之间的互转（余额校验后再剔除）
+    print(f"其中本人各卡互转 {len(all_cards) - len(own)} 行，已剔除")
+    df = own.sort_values(["tx_time", "src_row"]).reset_index(drop=True)
 
     m = ff.account_metrics(df, a.window)
     alloc = m.pop("_alloc")
@@ -57,7 +61,7 @@ def main():
 
     t = ff.counterparty_table(df, {**m, "_alloc": alloc})
     print("\n== 对手信号表（按上级证据分排序） ==")
-    cols = ["笔数流入", "笔数流出", "流入", "流出", "净额(流出-流入)", "流入占比", "流出占比", "互惠",
+    cols = ["对手类型", "笔数流入", "笔数流出", "流入", "流出", "净额(流出-流入)", "流入占比", "流出占比", "互惠",
             "经其流出占流入比", "贡献流入的对手数", "重复金额种数(流入)", "关键词", "上级证据分", "下级证据分", "同伙证据分"]
     print(t[cols].round(3).to_string())
 
