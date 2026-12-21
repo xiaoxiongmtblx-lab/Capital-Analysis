@@ -205,8 +205,8 @@ def write_web(data: dict, title: str, out: Path, lib: Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
     (out / "flow_data.js").write_text("window.FLOW_DATA = " + json.dumps(data, ensure_ascii=False) + ";\n", encoding="utf-8")
     shutil.copy(Path(__file__).with_name("flow_viz.js"), out / "flow_viz.js")
-    (out / "lib").mkdir(exist_ok=True)
-    shutil.copy(lib, out / "lib" / lib.name)
+    (out.parent / "lib").mkdir(parents=True, exist_ok=True)      # 多个场景共用一份图表库
+    shutil.copy(lib, out.parent / "lib" / lib.name)
     html = """<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><title>__TITLE__ - 资金流动网络</title>
 <style>
@@ -252,7 +252,7 @@ input[type=range]{width:320px}
 <input type="file" id="file" accept=".json" hidden>
 <span id="modeHint" class="hint"></span></div>
 <div id="wrap"><div id="chart"></div><div id="side"><h2>节点详情</h2><div class="hint">尚未选择节点</div></div></div>
-<script src="lib/echarts.min.js"></script>
+<script src="../lib/echarts.min.js"></script>
 <script src="flow_data.js"></script>
 <script src="flow_viz.js"></script>
 </body></html>

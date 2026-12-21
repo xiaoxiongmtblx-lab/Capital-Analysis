@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>传销资金链 - 资金流动网络</title>
+<style>
+body{margin:0;font-family:"Microsoft YaHei",system-ui,sans-serif;background:#f5f6f8;color:#222}
+header{display:flex;flex-wrap:wrap;gap:14px;align-items:center;padding:10px 16px;background:#fff;border-bottom:1px solid #e3e5e8}
+header h1{font-size:16px;margin:0 12px 0 0}
+label{font-size:13px;color:#444}
+button,select{font-size:13px;padding:3px 10px}
+#wrap{display:flex;height:calc(100vh - 142px)}
+#chart{flex:1;min-width:240px}
+#side{flex:0 0 320px;width:320px;min-width:0;overflow:auto;background:#fff;border-left:1px solid #e3e5e8;padding:10px 14px;font-size:13px}
+@media (max-width:860px){#wrap{flex-direction:column;height:auto}#chart{flex:none;height:62vh}#side{flex:none;width:auto;border-left:none;border-top:1px solid #e3e5e8}}
+#side h2{font-size:14px;margin:4px 0 8px}
+#side table{border-collapse:collapse;width:100%}
+#side td{padding:2px 4px;border-bottom:1px solid #f0f0f0;white-space:nowrap}
+#side td:nth-child(2){text-align:right}
+.hint{color:#888;font-size:12px}
+#bar{padding:6px 16px;background:#fff;border-bottom:1px solid #e3e5e8;display:flex;gap:14px;align-items:center}
+#tools{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:6px 16px;background:#fff;border-bottom:1px solid #e3e5e8}
+#tools label{display:flex;align-items:center;gap:4px}
+.hyp{color:#b35c00;font-size:12px}
+.form label{display:flex;gap:6px;align-items:center;margin:4px 0}
+.form input[type=text],.form input:not([type]){width:150px}
+.form input[type=number]{width:110px}
+#date{font-weight:bold;min-width:96px}
+input[type=range]{width:320px}
+</style></head>
+<body>
+<header><h1>传销资金链 · 资金流动网络</h1>
+<label><input type="checkbox" id="merged" checked> 合并源头节点（取消则展开全部付款方）</label>
+<label>最小边金额 <select id="minAmt">
+<option value="0">不限</option><option value="1000">≥ 1 千</option><option value="10000" selected>≥ 1 万</option>
+<option value="50000">≥ 5 万</option><option value="200000">≥ 20 万</option></select></label>
+<button id="play">▶ 播放</button>
+<label>速度 <select id="speed"><option value="1200">慢</option><option value="600" selected>中</option><option value="250">快</option></select></label>
+<span class="hint">点击节点查看上下游；滚轮缩放；编辑模式下可拖动节点</span></header>
+<div id="bar"><span id="date"></span><input type="range" id="day" min="0" value="0"></div>
+<div id="tools">
+<label><input type="checkbox" id="edit"> 编辑模式</label>
+<button id="addNode" disabled>＋ 节点</button><button id="addEdge" disabled>＋ 资金流</button>
+<label><input type="checkbox" id="showHyp" checked> 显示假设</label>
+<button id="export">导出 JSON</button><button id="import">导入 JSON</button><button id="reset">还原</button>
+<input type="file" id="file" accept=".json" hidden>
+<span id="modeHint" class="hint"></span></div>
+<div id="wrap"><div id="chart"></div><div id="side"><h2>节点详情</h2><div class="hint">尚未选择节点</div></div></div>
+<script src="../lib/echarts.min.js"></script>
+<script src="flow_data.js"></script>
+<script src="flow_viz.js"></script>
+</body></html>

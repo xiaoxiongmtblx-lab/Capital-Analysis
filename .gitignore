@@ -2,4 +2,3 @@ __pycache__/
 *.pyc
 out/
 .DS_Store
-viz/
